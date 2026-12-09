@@ -26,6 +26,9 @@ env:
   AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
   AWS_DEFAULT_REGION: auto
+  # R2 occasionally drops a request or throttles under 64 parallel uploads; back off and retry
+  AWS_RETRY_MODE: adaptive
+  AWS_MAX_ATTEMPTS: '10'
   R2_ENDPOINT: https://${{ secrets.CF_ACCOUNT_ID }}.r2.cloudflarestorage.com
   BUCKET: s3://mcmodsready-data
 
@@ -92,7 +95,12 @@ jobs:
           if [ -n "$(ls -A out/stage/data)" ]; then
             # thousands of small files: upload many at once (the default is 10)
             aws configure set default.s3.max_concurrent_requests 64
-            aws s3 sync out/stage/data "$BUCKET/data" --endpoint-url "$R2_ENDPOINT" --only-show-errors
+            # sync skips files already uploaded, so a retry only resends what failed
+            for attempt in 1 2 3; do
+              aws s3 sync out/stage/data "$BUCKET/data" --endpoint-url "$R2_ENDPOINT" --only-show-errors && break
+              [ "$attempt" = 3 ] && exit 1
+              echo "Upload attempt $attempt failed; retrying in 30s"; sleep 30
+            done
           fi
           while IFS= read -r f; do
             [ -n "$f" ] && aws s3 rm "$BUCKET/data/$f" --endpoint-url "$R2_ENDPOINT" --only-show-errors
